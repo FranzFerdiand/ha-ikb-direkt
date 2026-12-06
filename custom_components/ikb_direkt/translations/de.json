@@ -36,13 +36,22 @@
       "unknown": "Konfiguration nicht gefunden."
     }
   },
+  "selector": {
+    "tariff_model": {
+      "options": {
+        "none": "Deaktiviert (keine Kostenberechnung)",
+        "fixed": "Fixpreis (einheitlicher Arbeitspreis)",
+        "dual_summer_noon": "IKB-dual / Sommer-Mittagspreis (Apr–Sep, Nebentarif-Fenster)"
+      }
+    }
+  },
   "options": {
     "step": {
       "init": {
         "title": "IKB Direkt Einstellungen",
         "data": {
           "historical_days": "Historischer Erstimport (Tage)",
-          "tariff_model": "Tarifmodell (none, fixed, dual_summer_noon)",
+          "tariff_model": "Tarifmodell",
           "base_price_year": "Grundpreis (EUR / Jahr)",
           "energy_price": "Arbeitspreis (EUR / kWh)",
           "offpeak_price": "Sommer-Mittagspreis / Nebentarif (EUR / kWh)",
@@ -50,6 +59,17 @@
           "grid_energy_price": "Netznutzung & Abgaben (EUR / kWh)",
           "offpeak_start_hour": "Nebentarif ab Stunde (Wien)",
           "offpeak_end_hour": "Nebentarif bis Stunde (Wien)"
+        },
+        "data_description": {
+          "historical_days": "Zeitraum in Tagen für den Erstimport und Korrekturabgleiche (1 bis 365).",
+          "tariff_model": "Deaktiviert, fixer Arbeitspreis oder IKB-dual-Tarifmodell (April–September im Nebentarif-Zeitfenster).",
+          "base_price_year": "Jährliche Grundgebühr des Stromlieferanten (brutto, EUR/Jahr; Standard 0).",
+          "energy_price": "Standard-Arbeitspreis des Stromlieferanten (brutto, EUR/kWh).",
+          "offpeak_price": "Günstigerer Sommer-Mittagspreis / Nebentarif (nur bei Tarifmodell „IKB-dual / Sommer-Mittagspreis“, brutto, EUR/kWh).",
+          "grid_base_price_year": "Jährliches Netz- & Messentgelt laut Netzrechnung (brutto, EUR/Jahr; optional, Standard 0).",
+          "grid_energy_price": "Summe aus Netznutzung, Netzverlust und Abgaben (brutto, EUR/kWh; optional, Standard 0).",
+          "offpeak_start_hour": "Startstunde des Nebentarif-Zeitfensters in Ortszeit Wien (0–23 Uhr, inklusiv).",
+          "offpeak_end_hour": "Endstunde des Nebentarif-Zeitfensters in Ortszeit Wien (1–24 Uhr, exklusiv)."
         }
       }
     },

@@ -48,13 +48,20 @@ Die Tarifkonfiguration erfolgt komfortabel über die Integrationseinstellungen (
 
 ### Einstellbare Parameter im Options Flow
 
-* **Tarifmodell (`tariff_model`):** Wähle zwischen `none`, `fixed` oder `dual_summer_noon`.
-* **Arbeitspreis (`energy_price`):** Standardpreis in €/kWh (z. B. `0.1387` für 13,87 ct/kWh).
-* **Nebentarif / Sommer-Mittagspreis (`offpeak_price`):** Vergünstigter Preis in €/kWh (z. B. `0.06935` für 6,935 ct/kWh).
-* **Grundgebühr pro Jahr (`base_price_year`):** Feste Grundgebühr in €/Jahr (z. B. `26.40` für 26,40 €/Jahr; wird stundengenau umgelegt).
+* **Tarifmodell (`tariff_model`):** Wähle zwischen deaktivierter Kostenberechnung (`none`), Fixpreis (`fixed`) oder **IKB-dual / Sommer-Mittagspreis** (`dual_summer_noon`).
+* **Arbeitspreis (`energy_price`):** Standardpreis des Stromlieferanten in €/kWh (z. B. `0.11995` für 11,995 ct/kWh brutto).
+* **Nebentarif / Sommer-Mittagspreis (`offpeak_price`):** Vergünstigter Preis in €/kWh im Sommerfenster (z. B. `0.05998` für 5,998 ct/kWh brutto).
+* **Grundpreis pro Jahr (`base_price_year`):** Jährliche Grundgebühr des Stromlieferanten in €/Jahr (z. B. `26.40` für 26,40 €/Jahr brutto; wird stundengenau umgelegt).
 * **Netz- & Messentgelt Grundpreis (`grid_base_price_year`):** Optionaler jährlicher Fixkostenanteil für Netz & Zähler in €/Jahr (Standard `0.0`).
 * **Netznutzung & Abgaben (`grid_energy_price`):** Optionaler verbrauchsabhängiger Aufschlag für Netznutzung, Netzverlust & Abgaben in €/kWh (Standard `0.0`).
-* **Historischer Erfassungszeitraum (`historical_days`):** Zeitraum in Tagen für Erstimport und wiederkehrende Korrekturen (Standard 35, maximal 365).
+* **Nebentarif ab Stunde / bis Stunde (`offpeak_start_hour`, `offpeak_end_hour`):** Zeitfenster für den Nebentarif in Ortszeit Wien (`Europe/Vienna`). `ab Stunde` ist inklusiv (`0`–`23`, Standard `10`), `bis Stunde` exklusiv (`1`–`24`, Standard `16`, entspricht 10:00–16:00 Uhr).
+* **Historischer Erstimport (`historical_days`):** Zeitraum in Tagen für Erstimport und wiederkehrende Korrekturen (Standard `35`, maximal `365`).
+
+> **Rechenbeispiel *IKB-dual fix* (inkl. 20 % USt. & Netzgebühren, Stand laut Tarifblatt / Preisberechnung):**
+> * **Tarifmodell:** `IKB-dual / Sommer-Mittagspreis` (`dual_summer_noon`)
+> * **Grundpreis (`base_price_year`):** `26.40` €/Jahr · **Arbeitspreis (`energy_price`):** `0.11995` €/kWh · **Nebentarif (`offpeak_price`):** `0.05998` €/kWh
+> * **Netz- & Messentgelt (`grid_base_price_year`):** z. B. `330.35` €/Jahr · **Netznutzung & Abgaben (`grid_energy_price`):** z. B. `0.05787` €/kWh
+> * **Nebentarif-Fenster:** `10` bis `16` Uhr (April–September in Wien)
 
 ### Korrekturen und Kostenhistorie
 
@@ -93,9 +100,9 @@ Für die vollständige Visualisierung von Verbrauch und Kosten im Home Assistant
 
 ## 📦 Installation
 
-### Option 1: Über HACS (Empfohlen)
+### Option 1: Über HACS / Marketplace (Empfohlen)
 
-1. Öffne **HACS** in Home Assistant.
+1. Öffne **HACS** in Home Assistant (ab Home Assistant 2026 unter **Einstellungen → Marketplace**, in älteren Versionen über **HACS** in der Seitenleiste).
 2. Klicke oben rechts auf das Drei-Punkte-Menü `...` → **Benutzerdefinierte Repositories** (*Custom repositories*).
 3. Füge die Repository-URL ein:
    ```text

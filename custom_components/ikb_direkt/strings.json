@@ -36,13 +36,22 @@
       "unknown": "Configuration not found."
     }
   },
+  "selector": {
+    "tariff_model": {
+      "options": {
+        "none": "Disabled (no cost calculation)",
+        "fixed": "Fixed price (flat energy rate)",
+        "dual_summer_noon": "IKB-dual / Summer noon (Apr–Sep off-peak window)"
+      }
+    }
+  },
   "options": {
     "step": {
       "init": {
         "title": "IKB Direkt Settings",
         "data": {
           "historical_days": "Initial history import (days)",
-          "tariff_model": "Tariff Model (none, fixed, dual_summer_noon)",
+          "tariff_model": "Tariff model",
           "base_price_year": "Base price (EUR / year)",
           "energy_price": "Working price (EUR / kWh)",
           "offpeak_price": "Summer noon / off-peak price (EUR / kWh)",
@@ -50,6 +59,17 @@
           "grid_energy_price": "Grid fees & levies (EUR / kWh)",
           "offpeak_start_hour": "Off-peak start hour (Vienna)",
           "offpeak_end_hour": "Off-peak end hour (Vienna)"
+        },
+        "data_description": {
+          "historical_days": "Number of days to backfill on initial import and periodic syncs (1 to 365).",
+          "tariff_model": "Disabled, flat energy price, or IKB-dual seasonal off-peak tariff (April–September within the off-peak window).",
+          "base_price_year": "Annual electricity supplier base fee (gross, EUR/year; default 0).",
+          "energy_price": "Standard electricity supplier energy price (gross, EUR/kWh).",
+          "offpeak_price": "Reduced summer noon / off-peak energy price (used only for the IKB-dual / Summer noon model, gross, EUR/kWh).",
+          "grid_base_price_year": "Annual grid and metering base fee from your grid bill (gross, EUR/year; optional, default 0).",
+          "grid_energy_price": "Combined grid usage, grid loss, and levies surcharge (gross, EUR/kWh; optional, default 0).",
+          "offpeak_start_hour": "Start hour of the off-peak window in Vienna local time (0–23, inclusive).",
+          "offpeak_end_hour": "End hour of the off-peak window in Vienna local time (1–24, exclusive)."
         }
       }
     },

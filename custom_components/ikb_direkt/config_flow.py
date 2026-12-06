@@ -8,6 +8,7 @@ from typing import Any
 from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers import selector
 import voluptuous as vol
 
 from .api import (
@@ -227,10 +228,19 @@ class IKBDirektOptionsFlow(config_entries.OptionsFlow):
                 errors[key] = "invalid_tariff_price"
 
         if user_input is not None:
-            if user_input.get("offpeak_start_hour", 10) >= user_input.get("offpeak_end_hour", 16):
+            start_hour = int(user_input.get("offpeak_start_hour", 10))
+            end_hour = int(user_input.get("offpeak_end_hour", 16))
+            if start_hour >= end_hour:
                 errors["base"] = "invalid_offpeak_window"
             if not errors:
-                return self.async_create_entry(title="", data={**user_input, **prices})
+                normalized_hours = {}
+                if "offpeak_start_hour" in user_input:
+                    normalized_hours["offpeak_start_hour"] = start_hour
+                if "offpeak_end_hour" in user_input:
+                    normalized_hours["offpeak_end_hour"] = end_hour
+                return self.async_create_entry(
+                    title="", data={**user_input, **prices, **normalized_hours}
+                )
 
         current_days = self.config_entry.options.get(
             CONF_HISTORICAL_DAYS,
@@ -245,8 +255,11 @@ class IKBDirektOptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(CONF_HISTORICAL_DAYS, default=current_days): vol.All(
                     vol.Coerce(int), vol.Range(min=1, max=365)
                 ),
-                vol.Optional(CONF_TARIFF_MODEL, default=current_model): vol.In(
-                    TARIFF_MODELS
+                vol.Optional(CONF_TARIFF_MODEL, default=current_model): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=TARIFF_MODELS,
+                        translation_key="tariff_model",
+                    )
                 ),
                 vol.Optional(CONF_BASE_PRICE_YEAR, default=prices[CONF_BASE_PRICE_YEAR]): vol.All(
                     vol.Coerce(float), vol.Range(min=0)
@@ -257,10 +270,28 @@ class IKBDirektOptionsFlow(config_entries.OptionsFlow):
                     vol.Coerce(float), vol.Range(min=0)
                 ),
                 vol.Optional(CONF_GRID_ENERGY_PRICE, default=prices[CONF_GRID_ENERGY_PRICE]): vol.Coerce(float),
-                vol.Optional("offpeak_start_hour", default=self.config_entry.options.get("offpeak_start_hour", 10)):
-                    vol.All(vol.Coerce(int), vol.Range(min=0, max=23)),
-                vol.Optional("offpeak_end_hour", default=self.config_entry.options.get("offpeak_end_hour", 16)):
-                    vol.All(vol.Coerce(int), vol.Range(min=1, max=24)),
+                vol.Optional(
+                    "offpeak_start_hour",
+                    default=self.config_entry.options.get("offpeak_start_hour", 10),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0,
+                        max=23,
+                        step=1,
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    "offpeak_end_hour",
+                    default=self.config_entry.options.get("offpeak_end_hour", 16),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=1,
+                        max=24,
+                        step=1,
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
             }
         )
 

@@ -170,6 +170,24 @@ async def test_tariff_options_render_and_can_be_saved(stored):
     }
     assert fields["grid_base_price_year"]["default"] == 0.0
     assert fields["grid_energy_price"]["default"] == 0.0
+    assert fields["tariff_model"]["selector"]["select"]["translation_key"] == "tariff_model"
+    assert fields["tariff_model"]["selector"]["select"]["options"] == [
+        "none",
+        "fixed",
+        "dual_summer_noon",
+    ]
+    assert fields["offpeak_start_hour"]["selector"]["number"] == {
+        "min": 0.0,
+        "max": 23.0,
+        "step": 1.0,
+        "mode": "box",
+    }
+    assert fields["offpeak_end_hour"]["selector"]["number"] == {
+        "min": 1.0,
+        "max": 24.0,
+        "step": 1.0,
+        "mode": "box",
+    }
     if stored == 0.25:
         assert fields["energy_price"]["default"] == 0.25
         assert form["errors"] == {}
@@ -182,16 +200,38 @@ async def test_tariff_options_render_and_can_be_saved(stored):
         form["data_schema"]({"grid_base_price_year": "-1"})
 
     validated = form["data_schema"]({
+        "tariff_model": "dual_summer_noon",
         "base_price_year": "12.5",
         "energy_price": "0.25",
         "offpeak_price": "-0.05",
         "grid_base_price_year": "14.4",
         "grid_energy_price": "0.103",
+        "offpeak_start_hour": 12,
+        "offpeak_end_hour": 15,
     })
     result = await options_flow.async_step_init(validated)
     assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"]["tariff_model"] == "dual_summer_noon"
     assert result["data"]["base_price_year"] == 12.5
     assert result["data"]["energy_price"] == 0.25
     assert result["data"]["offpeak_price"] == -0.05
     assert result["data"]["grid_base_price_year"] == 14.4
     assert result["data"]["grid_energy_price"] == 0.103
+    assert result["data"]["offpeak_start_hour"] == 12
+    assert type(result["data"]["offpeak_start_hour"]) is int
+    assert result["data"]["offpeak_end_hour"] == 15
+    assert type(result["data"]["offpeak_end_hour"]) is int
+
+
+@pytest.mark.asyncio
+async def test_options_flow_rejects_invalid_offpeak_window():
+    entry = SimpleNamespace(entry_id="entry", data={}, options={})
+    options_flow = IKBDirektOptionsFlow(entry)
+    options_flow.flow_id = "flow"
+    options_flow.handler = "entry"
+    options_flow.context = {}
+    result = await options_flow.async_step_init(
+        {"offpeak_start_hour": 16.0, "offpeak_end_hour": 16.0}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "invalid_offpeak_window"}
