@@ -28,10 +28,12 @@ from .const import (
     CONF_USERNAME,
     DEFAULT_HISTORICAL_DAYS,
     DOMAIN,
+    TARIFF_PRICE_KEYS,
     TARIFF_MODEL_DUAL_SUMMER_NOON,
     TARIFF_MODEL_FIXED,
     TARIFF_MODEL_NONE,
 )
+from .coordinator import parse_tariff_price
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -206,11 +208,21 @@ class IKBDirektOptionsFlow(config_entries.OptionsFlow):
     ) -> FlowResult:
         """Manage options."""
         errors = {}
+        prices = {}
+        for key in TARIFF_PRICE_KEYS:
+            stored = self.config_entry.options.get(key, self.config_entry.data.get(key, 0.0))
+            value = user_input.get(key, stored) if user_input is not None else stored
+            try:
+                prices[key] = parse_tariff_price(value)
+            except ValueError:
+                prices[key] = vol.UNDEFINED
+                errors[key] = "invalid_tariff_price"
+
         if user_input is not None:
             if user_input.get("offpeak_start_hour", 10) >= user_input.get("offpeak_end_hour", 16):
                 errors["base"] = "invalid_offpeak_window"
-            else:
-                return self.async_create_entry(title="", data=user_input)
+            if not errors:
+                return self.async_create_entry(title="", data={**user_input, **prices})
 
         current_days = self.config_entry.options.get(
             CONF_HISTORICAL_DAYS,
@@ -220,19 +232,6 @@ class IKBDirektOptionsFlow(config_entries.OptionsFlow):
             CONF_TARIFF_MODEL,
             self.config_entry.data.get(CONF_TARIFF_MODEL, TARIFF_MODEL_NONE),
         )
-        current_base = self.config_entry.options.get(
-            CONF_BASE_PRICE_YEAR,
-            self.config_entry.data.get(CONF_BASE_PRICE_YEAR, 0.0),
-        )
-        current_energy = self.config_entry.options.get(
-            CONF_ENERGY_PRICE,
-            self.config_entry.data.get(CONF_ENERGY_PRICE, 0.0),
-        )
-        current_offpeak = self.config_entry.options.get(
-            CONF_OFFPEAK_PRICE,
-            self.config_entry.data.get(CONF_OFFPEAK_PRICE, 0.0),
-        )
-
         schema = vol.Schema(
             {
                 vol.Optional(CONF_HISTORICAL_DAYS, default=current_days): vol.All(
@@ -241,15 +240,11 @@ class IKBDirektOptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(CONF_TARIFF_MODEL, default=current_model): vol.In(
                     TARIFF_MODELS
                 ),
-                vol.Optional(CONF_BASE_PRICE_YEAR, default=float(current_base)): vol.All(
+                vol.Optional(CONF_BASE_PRICE_YEAR, default=prices[CONF_BASE_PRICE_YEAR]): vol.All(
                     vol.Coerce(float), vol.Range(min=0)
                 ),
-                vol.Optional(CONF_ENERGY_PRICE, default=float(current_energy)): vol.Coerce(
-                    float
-                ),
-                vol.Optional(
-                    CONF_OFFPEAK_PRICE, default=float(current_offpeak)
-                ): vol.Coerce(float),
+                vol.Optional(CONF_ENERGY_PRICE, default=prices[CONF_ENERGY_PRICE]): vol.Coerce(float),
+                vol.Optional(CONF_OFFPEAK_PRICE, default=prices[CONF_OFFPEAK_PRICE]): vol.Coerce(float),
                 vol.Optional("offpeak_start_hour", default=self.config_entry.options.get("offpeak_start_hour", 10)):
                     vol.All(vol.Coerce(int), vol.Range(min=0, max=23)),
                 vol.Optional("offpeak_end_hour", default=self.config_entry.options.get("offpeak_end_hour", 16)):

@@ -66,6 +66,6 @@ jobs:
         with:
           python-version: "3.14"
       - name: Install Home Assistant and test dependencies
-        run: pip install homeassistant==2026.11.0 -r requirements.txt 'pytest>=8' 'pytest-asyncio>=1'
+        run: pip install homeassistant==2026.12.0 -r requirements.txt 'pytest>=8' 'pytest-asyncio>=1'
       - name: Test real Home Assistant configuration and Recorder
         run: pytest tests/

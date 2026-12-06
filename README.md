@@ -56,9 +56,9 @@ Die Tarifkonfiguration erfolgt komfortabel über die Integrationseinstellungen (
 
 ### Korrekturen und Kostenhistorie
 
-Bei jedem stündlichen Abruf wird der konfigurierte Zeitraum erneut abgefragt. Vollständige, abgeschlossene Stunden werden mit der gespeicherten Historie abgeglichen. Nachgelieferte oder korrigierte Stunden ersetzen vorhandene Werte; alle nachfolgenden Summen werden angepasst. Fehlende Intervalle und unbestätigte abschließende Nullstunden überschreiben keine vorhandenen Messungen. Änderungen außerhalb des Abruffensters erfordern eine Vergrößerung von `historical_days` (maximal 365 Tage).
+Bei jedem stündlichen Abruf wird der konfigurierte Zeitraum erneut abgefragt. Vollständige, abgeschlossene Stunden werden mit der gespeicherten Historie abgeglichen. Nachgelieferte oder korrigierte Stunden werden ab der ältesten gespeicherten Verbrauchsstunde übernommen. Alle nachfolgenden Summen werden angepasst. Fehlende Intervalle und unbestätigte abschließende Nullstunden überschreiben keine vorhandenen Messungen. Nach dem Erstimport erweitert `historical_days` das Abruffenster für Korrekturen innerhalb der gespeicherten Historie (maximal 365 Tage).
 
-Die Kosten werden aus **allen vorhandenen Verbrauchsstunden** berechnet, auch wenn das Portal diese nicht mehr liefert. Preisänderungen rechnen die gesamte vorhandene Historie mit dem neu eingestellten Tarif um. Eine zeitlich gestaffelte Vertragshistorie wird nicht unterstützt: Bei einem echten Tarifwechsel sind historische Kosten daher nicht automatisch abrechnungsgenau. Kosten werden auf vier Nachkommastellen gespeichert; sie ersetzen keine Rechnung des Versorgers.
+Die Kosten werden aus **allen vorhandenen Verbrauchsstunden** berechnet, auch wenn das Portal diese nicht mehr liefert. Preisänderungen rechnen die Stunden mit gespeicherten Verbrauchsdaten mit dem neu eingestellten Tarif um. Frühere gespeicherte Kosten bleiben erhalten. Bei einem Tarifwechsel kann die historische Berechnung daher von der Abrechnung abweichen. Die Integration summiert die Stundenkosten vor dem Runden und speichert Kostenwerte auf vier Nachkommastellen.
 
 Das Sommerfenster gilt von April bis September in `Europe/Vienna`. Anfang und Ende sind als volle Stunden einstellbar (Standard 10–16, alternativ z. B. 12–14). Auch ein Preis von 0 €/kWh ist gültig. Die Jahresgrundgebühr wird auf die Stunden des jeweiligen Kalenderjahres verteilt, einschließlich Schaltjahren, und nur für vorhandene bestätigte Verbrauchsstunden verbucht.
 
@@ -198,4 +198,4 @@ pip install -r requirements.txt pytest pytest-asyncio
 pytest
 ```
 
-Die CI prüft den eigenständigen API-Client unter Python 3.12/3.13 und zusätzlich Home Assistant 2026.11.0 unter Python 3.14 mit einer echten SQLite-Recorder-Datenbank. Geprüft werden u. a. wiederholte Importe, Korrekturen, Kosten-Neuberechnung, Session-Ablauf, Reauthentifizierung und Zählerauswahl. Ohne installiertes Home Assistant werden die HA-spezifischen Tests übersprungen. Der Login wird mit synthetischen Antworten getestet; echte IKB-Zugangsdaten gehören nicht in Tests oder CI.
+Die CI prüft den eigenständigen API-Client unter Python 3.12/3.13 und zusätzlich Home Assistant 2026.12.0 unter Python 3.14 mit einer echten SQLite-Recorder-Datenbank. Geprüft werden u. a. wiederholte Importe, Korrekturen, Kosten-Neuberechnung, Session-Ablauf, Reauthentifizierung und Zählerauswahl. Ohne installiertes Home Assistant werden die HA-spezifischen Tests übersprungen. Der Login wird mit synthetischen Antworten getestet; echte IKB-Zugangsdaten gehören nicht in Tests oder CI.

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 import calendar
 import logging
+import math
 from zoneinfo import ZoneInfo
 from typing import Any
 
@@ -89,10 +90,7 @@ except ImportError:
 
 from .api import IKBAuthenticationError, IKBDirektClient, MeterPoint, Reading
 from .const import (
-    CONF_BASE_PRICE_YEAR,
-    CONF_ENERGY_PRICE,
     CONF_HISTORICAL_DAYS,
-    CONF_OFFPEAK_PRICE,
     CONF_TARIFF_MODEL,
     DEFAULT_HISTORICAL_DAYS,
     DEFAULT_SCAN_INTERVAL,
@@ -101,6 +99,7 @@ from .const import (
     TARIFF_MODEL_DUAL_SUMMER_NOON,
     TARIFF_MODEL_FIXED,
     TARIFF_MODEL_NONE,
+    TARIFF_PRICE_KEYS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -115,12 +114,42 @@ def _parse_statistic_start(s: Any) -> datetime:
     return datetime.min.replace(tzinfo=timezone.utc)
 
 
+def parse_tariff_price(value: Any) -> float:
+    """Convert a configuration value to a finite price."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as err:
+        raise ValueError("Tariff prices must be finite numbers") from err
+    if not math.isfinite(number):
+        raise ValueError("Tariff prices must be finite numbers")
+    return number
+
+
+def _supports_unit_class() -> bool:
+    """Return True if Home Assistant's StatisticMetaData accepts unit_class."""
+    if StatisticMetaData is None:
+        return False
+    keys = (
+        getattr(StatisticMetaData, "__required_keys__", frozenset())
+        | getattr(StatisticMetaData, "__optional_keys__", frozenset())
+    )
+    if keys:
+        return "unit_class" in keys
+    return "unit_class" in getattr(StatisticMetaData, "__annotations__", {})
+
+
 class IKBDirektCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Reconcile delivered intervals with the complete persisted hourly history."""
 
     def __init__(self, hass, client, meter, config_entry) -> None:
-        super().__init__(hass, _LOGGER, name=f"IKB Direkt ({meter.counting_point})",
-                         update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL))
+        kwargs = {
+            "name": f"IKB Direkt ({meter.counting_point})",
+            "update_interval": timedelta(seconds=DEFAULT_SCAN_INTERVAL),
+        }
+        try:
+            super().__init__(hass, _LOGGER, config_entry=config_entry, **kwargs)
+        except TypeError:
+            super().__init__(hass, _LOGGER, **kwargs)
         self.client = client
         self.meter = meter
         self.config_entry = config_entry
@@ -170,22 +199,25 @@ class IKBDirektCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if HAVE_RECORDER:
             self._write_changed(self.statistic_id, "kWh", "energy", energy, old_energy)
             model = self._option(CONF_TARIFF_MODEL, TARIFF_MODEL_NONE)
-            if model != TARIFF_MODEL_NONE:
-                # Rebuild from persisted ENERGY, not a bounded portal window or cost sums.
-                # This repairs gaps and applies edited prices consistently to all history.
+            if model != TARIFF_MODEL_NONE and energy:
+                # Reprice every retained energy hour and carry forward costs for any
+                # earlier hours whose energy was pruned.
                 hourly = [Reading(int(s["start"].timestamp()),
                                   int(s["start"].timestamp()) + 3600, s["state"])
                           for s in energy]
-                costs = calculate_hourly_costs(
-                    hourly, model, float(self._option(CONF_BASE_PRICE_YEAR, 0)),
-                    float(self._option(CONF_ENERGY_PRICE, 0)),
-                    float(self._option(CONF_OFFPEAK_PRICE, 0)),
-                    offpeak_start_hour=self._option("offpeak_start_hour", 10),
-                    offpeak_end_hour=self._option("offpeak_end_hour", 16),
-                    confirmed=True,
-                )
-                self._write_changed(self.cost_statistic_id, "EUR", None, costs,
-                                    existing.get(self.cost_statistic_id, []))
+                old_costs = existing.get(self.cost_statistic_id, [])
+                try:
+                    costs = calculate_hourly_costs(
+                        hourly, model, *(self._option(key, 0) for key in TARIFF_PRICE_KEYS),
+                        last_cost_sum=_cost_baseline(old_costs, energy[0]["start"]),
+                        offpeak_start_hour=self._option("offpeak_start_hour", 10),
+                        offpeak_end_hour=self._option("offpeak_end_hour", 16),
+                        confirmed=True,
+                    )
+                except ValueError as err:
+                    _LOGGER.warning("Skipping IKB cost statistics for %s: %s", self.statistic_id, err)
+                else:
+                    self._write_changed(self.cost_statistic_id, "EUR", None, costs, old_costs)
 
         yesterday = today - timedelta(days=1)
         local_tz = dt_util.DEFAULT_TIME_ZONE
@@ -222,10 +254,16 @@ class IKBDirektCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             old[s["start"]].get(k) != s[k] for k in ("state", "sum"))]
         if not changed:
             return
-        metadata = dict(source=DOMAIN, statistic_id=statistic_id,
-                        name=f"IKB {self.meter.meter_number} {self.meter.reading_type}"
-                             + (" Kosten" if unit == "EUR" else ""),
-                        has_sum=True, unit_of_measurement=unit, unit_class=unit_class)
+        metadata = dict(
+            source=DOMAIN,
+            statistic_id=statistic_id,
+            name=f"IKB {self.meter.meter_number} {self.meter.reading_type}"
+                 + (" Kosten" if unit == "EUR" else ""),
+            has_sum=True,
+            unit_of_measurement=unit,
+        )
+        if _supports_unit_class():
+            metadata["unit_class"] = unit_class
         if StatisticMeanType is not None:
             metadata["mean_type"] = StatisticMeanType.NONE
         else:
@@ -265,20 +303,60 @@ def delivered_hourly_readings(readings: list[Reading], now: datetime | None = No
 
 def reconcile_statistics(previous, delivered) -> list[StatisticData]:
     """Replace hours and propagate corrections through every subsequent sum."""
-    old = sorted(previous, key=lambda s: _parse_statistic_start(s["start"]))
-    hours = {_parse_statistic_start(s["start"]): float(s["state"]) for s in old}
-    hours.update(delivered)
-    # Preserve a pre-existing baseline (e.g. after manual statistics pruning).
-    baseline = float(old[0]["sum"]) - float(old[0]["state"]) if old else 0.0
-    return _cumulative_statistics(hours, baseline)
+    old = {_parse_statistic_start(s["start"]): s for s in previous}
+    if old:
+        # A zero baseline is also possible after pruning zero-consumption hours.
+        first_retained = min(old)
+        delivered = {hour: value for hour, value in delivered.items() if hour >= first_retained}
+
+    result = []
+    previous_sum = 0.0
+    correction = 0.0
+    for hour in sorted(old.keys() | delivered.keys()):
+        if (row := old.get(hour)) is None:
+            value = delivered[hour]
+            correction += value
+        else:
+            state = float(row["state"])
+            previous_sum = float(row["sum"])
+            value = delivered.get(hour, state)
+            # Legacy Recorder rows rounded state independently of the running sum.
+            # A matching rounded reading supplies no evidence of a correction.
+            if round(value, 4) == state:
+                value = state
+            correction += value - state
+        result.append(StatisticData(start=hour, state=value, sum=previous_sum + correction))
+    return result
 
 
-def _cumulative_statistics(hours, baseline=0.0):
+def _cost_baseline(previous, first_energy_hour):
+    """Keep the cost total that precedes the retained energy history."""
+    ordered = sorted(previous, key=lambda row: _parse_statistic_start(row["start"]))
+    baseline = None
+    for row in ordered:
+        hour = _parse_statistic_start(row["start"])
+        if hour > first_energy_hour:
+            break
+        total = row["sum"]
+        if total is None or not math.isfinite(total):
+            continue
+        if hour < first_energy_hour:
+            baseline = total
+        elif baseline is None:
+            state = row["state"]
+            if state is not None and math.isfinite(state):
+                baseline = round(total - state, 4)
+    return baseline if baseline is not None else 0.0
+
+
+def _cumulative_statistics(hours, baseline=0.0, *, precision=None):
     result = []
     running = baseline
     for hour, value in sorted(hours.items()):
         running += value
-        result.append(StatisticData(start=hour, state=round(value, 4), sum=round(running, 4)))
+        state = value if precision is None else round(value, precision)
+        total = running if precision is None else round(running, precision)
+        result.append(StatisticData(start=hour, state=state, sum=total))
     return result
 
 
@@ -296,6 +374,9 @@ def calculate_hourly_costs(readings, tariff_model, base_price_year, energy_price
     """Calculate costs in Austrian civil time, including zero-energy confirmed hours."""
     if tariff_model == TARIFF_MODEL_NONE:
         return []
+    base_price_year, energy_price, offpeak_price = map(
+        parse_tariff_price, (base_price_year, energy_price, offpeak_price)
+    )
     if confirmed:
         hours = {r.start_datetime: r.kwh for r in readings}
     else:
@@ -311,4 +392,7 @@ def calculate_hourly_costs(readings, tariff_model, base_price_year, energy_price
                 price = offpeak_price
         hours_in_year = (366 if calendar.isleap(local.year) else 365) * 24
         costs[hour] = kwh * price + base_price_year / hours_in_year
-    return _cumulative_statistics(costs, last_cost_sum)
+    statistics = _cumulative_statistics(costs, last_cost_sum, precision=4)
+    if statistics and not math.isfinite(statistics[-1]["sum"]):
+        raise ValueError("Hourly costs exceed the supported numeric range")
+    return statistics

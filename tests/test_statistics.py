@@ -1,5 +1,6 @@
 """Regressions for delayed IKB deliveries, cumulative corrections and tariffs."""
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -28,9 +29,9 @@ def test_partial_hour_then_delivery_then_correction_is_idempotent():
 
 
 def test_correction_propagates_to_later_hours_and_retains_missing_history():
-    old = reconcile_statistics([], {START: 1, START + timedelta(hours=1): 2})
-    fixed = reconcile_statistics(old, {START: 3})
-    assert [s["sum"] for s in fixed] == [3, 5]
+    old = reconcile_statistics([], {START: 1, START + timedelta(hours=2): 2})
+    fixed = reconcile_statistics(old, {START: 3, START + timedelta(hours=1): .5})
+    assert [s["sum"] for s in fixed] == [3, 3.5, 5.5]
     assert reconcile_statistics(fixed, {}) == fixed
 
 
@@ -82,3 +83,51 @@ def test_custom_offpeak_window():
     rows = calculate_hourly_costs([Reading(start, start + 3600, 1)], "dual_summer_noon", 0, .2, .1,
                                  offpeak_start_hour=12, offpeak_end_hour=14)
     assert rows[0]["state"] == .2
+
+
+@pytest.mark.parametrize("baseline", [0.0, 10.0])
+def test_reconcile_does_not_restore_pruned_hours(baseline):
+    pruned_head = [{"start": START + timedelta(hours=2), "state": 2.0, "sum": baseline + 2.0}]
+    delivered = {START: 3.0, START + timedelta(hours=2): 2.0, START + timedelta(hours=3): 1.0}
+    rows = reconcile_statistics(pruned_head, delivered)
+    assert [r["start"] for r in rows] == [START + timedelta(hours=2), START + timedelta(hours=3)]
+    assert [r["sum"] for r in rows] == [baseline + 2.0, baseline + 3.0]
+
+
+def test_cumulative_sum_does_not_drift_across_reload():
+    readings = (
+        intervals(START, (0.000035,) * 4)
+        + intervals(START + timedelta(hours=1), (0.000035,) * 4)
+    )
+    first = reconcile_statistics([], delivered_hourly_readings(readings))
+    reloaded = reconcile_statistics(first, {})
+    assert [r["state"] for r in first] == pytest.approx([0.00014, 0.00014])
+    assert [r["sum"] for r in first] == pytest.approx([0.00014, 0.00028])
+    assert reloaded == first
+
+
+def test_legacy_sums_survive_refresh_and_receive_corrections():
+    next_hour = START + timedelta(hours=1)
+    legacy = [
+        {"start": START, "state": 0.0001, "sum": 0.0001},
+        {"start": next_hour, "state": 0.0001, "sum": 0.0003},
+    ]
+    assert reconcile_statistics(legacy, {}) == legacy
+    assert reconcile_statistics(legacy, {START: 0.00014, next_hour: 0.00014}) == legacy
+    corrected = reconcile_statistics(legacy, {START: 0.0003})
+    assert [row["sum"] for row in corrected] == pytest.approx([0.0003, 0.0005])
+    assert reconcile_statistics(corrected, {}) == corrected
+
+
+def test_annual_base_fee_keeps_full_total():
+    start = int(datetime(2025, 1, 1, tzinfo=ZoneInfo("Europe/Vienna")).timestamp())
+    readings = [Reading(ts, ts + 3600, 0) for ts in range(start, start + 8760 * 3600, 3600)]
+    rows = calculate_hourly_costs(readings, "fixed", 100, 0, 0, confirmed=True)
+    assert rows[-1]["sum"] == 100
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_tariff_prices_rejected(bad):
+    with pytest.raises(ValueError, match="finite"):
+        calculate_hourly_costs([Reading(int(START.timestamp()), int(START.timestamp()) + 3600, 1)],
+                               "fixed", 0.0, bad, 0.0, confirmed=True)

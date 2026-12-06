@@ -52,7 +52,8 @@
       }
     },
     "error": {
-      "invalid_offpeak_window": "Beginn muss vor Ende liegen."
+      "invalid_offpeak_window": "Beginn muss vor Ende liegen.",
+      "invalid_tariff_price": "Gib einen endlichen Tarifpreis ein."
     }
   },
   "entity": {

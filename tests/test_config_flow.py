@@ -5,7 +5,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 pytest.importorskip("homeassistant")
-from custom_components.ikb_direkt.config_flow import IKBDirektConfigFlow
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.data_entry_flow import FlowManagerIndexView
+from custom_components.ikb_direkt.config_flow import (
+    IKBDirektConfigFlow,
+    IKBDirektOptionsFlow,
+)
 from custom_components.ikb_direkt.api import MeterPoint
 
 
@@ -69,3 +74,47 @@ async def test_reauth_checks_meter_and_updates_existing_entry():
     assert obj.hass.config_entries.async_update_entry.call_args.kwargs["data"]["password"] == "new"
     obj.hass.config_entries.async_reload.assert_awaited_once_with("entry")
     client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["base_price_year", "energy_price", "offpeak_price"])
+@pytest.mark.parametrize("bad_value", ["nan", "inf", "-inf"])
+async def test_options_flow_rejects_non_finite_tariff_inputs(field, bad_value):
+    entry = SimpleNamespace(entry_id="entry", data={}, options={})
+    options_flow = IKBDirektOptionsFlow(entry)
+    options_flow.flow_id = "flow"
+    options_flow.handler = "entry"
+    options_flow.context = {}
+    # Home Assistant supplies coerced prices to the options step.
+    result = await options_flow.async_step_init({field: float(bad_value)})
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {field: "invalid_tariff_price"}
+
+
+@pytest.mark.parametrize("stored", [0.25, None, float("nan")])
+async def test_tariff_options_render_and_can_be_saved(stored):
+    entry = SimpleNamespace(entry_id="entry", data={}, options={"energy_price": stored})
+    options_flow = IKBDirektOptionsFlow(entry)
+    options_flow.flow_id = "flow"
+    options_flow.handler = "entry"
+    options_flow.context = {}
+    form = await options_flow.async_step_init()
+
+    view = FlowManagerIndexView(MagicMock())
+    fields = {field["name"]: field for field in view._prepare_result_json(form)["data_schema"]}
+    assert set(fields) >= {"base_price_year", "energy_price", "offpeak_price"}
+    if stored == 0.25:
+        assert fields["energy_price"]["default"] == 0.25
+        assert form["errors"] == {}
+    else:
+        assert "default" not in fields["energy_price"]
+        assert form["errors"] == {"energy_price": "invalid_tariff_price"}
+
+    validated = form["data_schema"]({
+        "base_price_year": "12.5", "energy_price": "0.25", "offpeak_price": "-0.05",
+    })
+    result = await options_flow.async_step_init(validated)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"]["base_price_year"] == 12.5
+    assert result["data"]["energy_price"] == 0.25
+    assert result["data"]["offpeak_price"] == -0.05

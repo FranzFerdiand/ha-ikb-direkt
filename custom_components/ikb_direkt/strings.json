@@ -52,7 +52,8 @@
       }
     },
     "error": {
-      "invalid_offpeak_window": "Start must be before end."
+      "invalid_offpeak_window": "Start must be before end.",
+      "invalid_tariff_price": "Enter a finite tariff price."
     }
   },
   "entity": {
