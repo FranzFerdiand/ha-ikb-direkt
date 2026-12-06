@@ -161,7 +161,15 @@ async def test_tariff_options_render_and_can_be_saved(stored):
 
     view = FlowManagerIndexView(MagicMock())
     fields = {field["name"]: field for field in view._prepare_result_json(form)["data_schema"]}
-    assert set(fields) >= {"base_price_year", "energy_price", "offpeak_price"}
+    assert set(fields) >= {
+        "base_price_year",
+        "energy_price",
+        "offpeak_price",
+        "grid_base_price_year",
+        "grid_energy_price",
+    }
+    assert fields["grid_base_price_year"]["default"] == 0.0
+    assert fields["grid_energy_price"]["default"] == 0.0
     if stored == 0.25:
         assert fields["energy_price"]["default"] == 0.25
         assert form["errors"] == {}
@@ -169,11 +177,21 @@ async def test_tariff_options_render_and_can_be_saved(stored):
         assert "default" not in fields["energy_price"]
         assert form["errors"] == {"energy_price": "invalid_tariff_price"}
 
+    import voluptuous as vol
+    with pytest.raises(vol.Invalid):
+        form["data_schema"]({"grid_base_price_year": "-1"})
+
     validated = form["data_schema"]({
-        "base_price_year": "12.5", "energy_price": "0.25", "offpeak_price": "-0.05",
+        "base_price_year": "12.5",
+        "energy_price": "0.25",
+        "offpeak_price": "-0.05",
+        "grid_base_price_year": "14.4",
+        "grid_energy_price": "0.103",
     })
     result = await options_flow.async_step_init(validated)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"]["base_price_year"] == 12.5
     assert result["data"]["energy_price"] == 0.25
     assert result["data"]["offpeak_price"] == -0.05
+    assert result["data"]["grid_base_price_year"] == 14.4
+    assert result["data"]["grid_energy_price"] == 0.103

@@ -156,3 +156,19 @@ def test_grid_fees_added_to_hourly_and_annual_costs():
     base_per_hour = (26.40 + 87.60) / 8760
     assert rows[0]["state"] == pytest.approx(round(2.0 * (0.05998 + 0.10) + base_per_hour, 4))
     assert rows[1]["state"] == pytest.approx(round(3.0 * (0.11995 + 0.10) + base_per_hour, 4))
+
+
+@pytest.mark.parametrize("field", ["base_price_year", "grid_base_price_year"])
+def test_negative_annual_base_prices_rejected(field):
+    reading = [Reading(int(START.timestamp()), int(START.timestamp()) + 3600, 1)]
+    kwargs = {"base_price_year": 0.0, "grid_base_price_year": 0.0, field: -10.0}
+    with pytest.raises(ValueError, match="negative"):
+        calculate_hourly_costs(
+            reading,
+            "fixed",
+            kwargs["base_price_year"],
+            0.1,
+            0.0,
+            grid_base_price_year=kwargs["grid_base_price_year"],
+            confirmed=True,
+        )

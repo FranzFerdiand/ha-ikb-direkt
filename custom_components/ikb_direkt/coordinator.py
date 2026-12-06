@@ -434,6 +434,8 @@ def calculate_hourly_costs(readings, tariff_model, base_price_year, energy_price
         parse_tariff_price,
         (base_price_year, energy_price, offpeak_price, grid_base_price_year, grid_energy_price),
     )
+    if base_price_year < 0 or grid_base_price_year < 0:
+        raise ValueError("Annual base prices cannot be negative")
     if confirmed:
         hours = {r.start_datetime: r.kwh for r in readings}
     else:
