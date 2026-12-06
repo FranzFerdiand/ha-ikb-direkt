@@ -1,5 +1,5 @@
 """Run the coordinator against Home Assistant and a real SQLite Recorder."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -184,3 +184,117 @@ async def test_legacy_metadata_without_unit_class_omits_unit_class(recorder_hass
 
     metadata = add_stats.call_args.args[1]
     assert "unit_class" not in metadata
+
+
+@pytest.mark.parametrize(
+    ("yesterday", "hours"),
+    [(date(2026, 12, 5), 24), (date(2026, 3, 29), 23), (date(2026, 10, 25), 25)],
+)
+async def test_skips_portal_fetch_until_midnight_once_yesterday_complete(recorder_hass, yesterday, hours):
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Europe/Vienna")
+    hass = recorder_hass
+    meter = MeterPoint("AT1", "M1", "Verbrauch", "", "", "{}", "Test")
+    client = SimpleNamespace(get_meters=AsyncMock(return_value=[meter]), get_load_profile=AsyncMock())
+    entry = SimpleNamespace(data={}, options={}, async_on_unload=lambda *_: None)
+    coordinator = IKBDirektCoordinator(hass, client, meter, entry)
+    assert coordinator.update_interval == timedelta(hours=6)
+
+    today = yesterday + timedelta(days=1)
+    y_start = datetime.combine(yesterday, datetime.min.time(), tzinfo=tz).astimezone(timezone.utc)
+    full_yesterday = [
+        r
+        for h in range(hours)
+        for r in intervals(y_start + timedelta(hours=h))
+    ]
+    client.get_load_profile.return_value = full_yesterday
+
+    noon = datetime.combine(today, datetime.min.time(), tzinfo=tz) + timedelta(hours=12)
+    with (
+        patch("custom_components.ikb_direkt.coordinator.dt_util.DEFAULT_TIME_ZONE", tz),
+        patch("custom_components.ikb_direkt.coordinator.dt_util.now", return_value=noon),
+    ):
+        data = await coordinator._async_update_data()
+    coordinator.data = data
+    await hass.async_add_executor_job(get_instance(hass).block_till_done)
+    assert client.get_meters.call_count == 1
+    assert client.get_load_profile.call_count == 1
+    assert data["yesterday_data_delivered"] is True
+    assert data["yesterday_consumption_kwh"] == hours
+    assert coordinator.update_interval == timedelta(hours=12, minutes=5)
+
+    # Same day later: yesterday is already complete in Recorder -> skip portal requests.
+    evening = noon + timedelta(hours=6)
+    with (
+        patch("custom_components.ikb_direkt.coordinator.dt_util.DEFAULT_TIME_ZONE", tz),
+        patch("custom_components.ikb_direkt.coordinator.dt_util.now", return_value=evening),
+    ):
+        data2 = await coordinator._async_update_data()
+    assert client.get_meters.call_count == 1
+    assert client.get_load_profile.call_count == 1
+    assert data2["yesterday_data_delivered"] is True
+    assert data2["yesterday_consumption_kwh"] == hours
+    assert data2["latest_reading_kwh"] == data["latest_reading_kwh"]
+    assert data2["latest_reading_time"] == data["latest_reading_time"]
+    assert coordinator.update_interval == timedelta(hours=6, minutes=5)
+
+    # A failed first poll after midnight must retry on the normal interval.
+    client.get_load_profile.side_effect = OSError("portal offline")
+    after_midnight = noon + timedelta(hours=12, minutes=5)
+    with (
+        patch("custom_components.ikb_direkt.coordinator.dt_util.DEFAULT_TIME_ZONE", tz),
+        patch("custom_components.ikb_direkt.coordinator.dt_util.now", return_value=after_midnight),
+        pytest.raises(UpdateFailed, match="portal offline"),
+    ):
+        await coordinator._async_update_data()
+    assert coordinator.update_interval == timedelta(hours=6)
+
+    client.get_load_profile.side_effect = None
+    client.get_load_profile.return_value = []
+    with (
+        patch("custom_components.ikb_direkt.coordinator.dt_util.DEFAULT_TIME_ZONE", tz),
+        patch("custom_components.ikb_direkt.coordinator.dt_util.now", return_value=after_midnight),
+    ):
+        data3 = await coordinator._async_update_data()
+    assert client.get_meters.call_count == 3
+    assert client.get_load_profile.call_count == 3
+    assert data3["yesterday_data_delivered"] is False
+    assert coordinator.update_interval == timedelta(hours=6)
+
+
+async def test_manual_refresh_and_reload_fetch_corrections_with_complete_yesterday(recorder_hass):
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Europe/Vienna")
+    now = datetime(2026, 12, 6, 12, tzinfo=tz)
+    first_hour = datetime(2026, 12, 5, tzinfo=tz).astimezone(timezone.utc)
+    meter = MeterPoint("AT1", "M1", "Verbrauch", "", "", "{}", "Test")
+    client = SimpleNamespace(get_meters=AsyncMock(return_value=[meter]), get_load_profile=AsyncMock())
+    entry = SimpleNamespace(data={}, options={}, async_on_unload=lambda *_: None)
+    coordinator = IKBDirektCoordinator(recorder_hass, client, meter, entry)
+    client.get_load_profile.return_value = [
+        r for hour in range(24) for r in intervals(first_hour + timedelta(hours=hour))
+    ]
+
+    with (
+        patch("custom_components.ikb_direkt.coordinator.dt_util.DEFAULT_TIME_ZONE", tz),
+        patch("custom_components.ikb_direkt.coordinator.dt_util.now", return_value=now),
+    ):
+        await coordinator.async_refresh()
+        await read_rows(recorder_hass, [coordinator.statistic_id])
+        client.get_load_profile.return_value[-4:] = intervals(
+            first_hour + timedelta(hours=23), (0.5,) * 4
+        )
+        await coordinator.async_request_refresh()
+        assert client.get_load_profile.await_count == 2
+        assert coordinator.data["yesterday_consumption_kwh"] == 25.0
+
+        await read_rows(recorder_hass, [coordinator.statistic_id])
+        entry.options["historical_days"] = 100
+        reloaded = IKBDirektCoordinator(recorder_hass, client, meter, entry)
+        await reloaded.async_refresh()
+        assert client.get_load_profile.await_count == 3
+        assert client.get_load_profile.await_args.args[1] == now.date() - timedelta(days=100)
+        assert reloaded.data["latest_reading_kwh"] == 0.5
+        assert reloaded.data["latest_reading_time"] == coordinator.data["latest_reading_time"]

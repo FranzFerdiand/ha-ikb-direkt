@@ -1,4 +1,5 @@
 """Config flow checks run against real Home Assistant classes in HA CI."""
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -6,7 +7,9 @@ import pytest
 
 pytest.importorskip("homeassistant")
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers.data_entry_flow import FlowManagerIndexView
+from custom_components.ikb_direkt import async_setup_entry
 from custom_components.ikb_direkt.config_flow import (
     IKBDirektConfigFlow,
     IKBDirektOptionsFlow,
@@ -23,6 +26,7 @@ def flow():
     obj.hass = MagicMock()
     obj.async_set_unique_id = AsyncMock()
     obj._abort_if_unique_id_configured = MagicMock()
+    obj._async_current_entries = MagicMock(return_value=[])
     obj.async_create_entry = MagicMock(side_effect=lambda **kwargs: kwargs)
     obj.async_show_form = MagicMock(side_effect=lambda **kwargs: kwargs)
     return obj
@@ -43,6 +47,58 @@ async def test_meter_selection_preserves_type_days_and_deduplicates_months():
     result = await obj.async_step_meter({"meter_id":"AT1|Einspeisung"})
     assert result["data"]["reading_type"] == "Einspeisung"
     assert result["data"]["historical_days"] == 100
+    obj.async_set_unique_id.assert_awaited_once_with("at1_einspeisung")
+
+
+async def test_meter_series_configured_under_legacy_account_cannot_be_added_twice():
+    obj = flow()
+    obj._username = "second-account"
+    obj._async_current_entries.return_value = [
+        SimpleNamespace(data={"meter_id": "at1", "username": "first-account"})
+    ]
+    obj.async_abort = MagicMock(side_effect=lambda **kwargs: kwargs)
+
+    assert await obj._create_meter_entry(meter()) == {"reason": "already_configured"}
+    obj.async_create_entry.assert_not_called()
+    assert (await obj._create_meter_entry(meter("Einspeisung")))["data"]["reading_type"] == "Einspeisung"
+
+
+async def test_legacy_config_entries_cannot_refresh_the_same_meter_concurrently():
+    hass = SimpleNamespace(data={})
+    entry = SimpleNamespace(
+        entry_id="first", data={"username": "first-account", "password": "p", "meter_id": "AT1"}
+    )
+    duplicate = SimpleNamespace(
+        entry_id="second", data={**entry.data, "username": "second-account", "meter_id": "at1"}
+    )
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def fail_refresh():
+        started.set()
+        await finish.wait()
+        raise RuntimeError("portal offline")
+
+    coordinator = SimpleNamespace(
+        statistic_id="ikb_direkt:at1_verbrauch", async_config_entry_first_refresh=fail_refresh
+    )
+    client = SimpleNamespace(close=AsyncMock())
+    with (
+        patch("custom_components.ikb_direkt.IKBDirektCoordinator", return_value=coordinator),
+        patch("custom_components.ikb_direkt.IKBDirektClient", return_value=client),
+    ):
+        active = asyncio.create_task(async_setup_entry(hass, entry))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1)
+            with pytest.raises(ConfigEntryError, match="already configured"):
+                await async_setup_entry(hass, duplicate)
+        finally:
+            finish.set()
+            with pytest.raises(RuntimeError, match="portal offline"):
+                await active
+
+    assert not hass.data["ikb_direkt"]
+    client.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -32,6 +32,7 @@ from .const import (
     TARIFF_MODEL_DUAL_SUMMER_NOON,
     TARIFF_MODEL_FIXED,
     TARIFF_MODEL_NONE,
+    meter_key,
 )
 from .coordinator import parse_tariff_price
 
@@ -127,10 +128,15 @@ class IKBDirektConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(step_id="meter", data_schema=schema, errors=errors)
 
     async def _create_meter_entry(self, meter: MeterPoint) -> FlowResult:
-        await self.async_set_unique_id(
-            f"{self._username}_{meter.counting_point}_{meter.reading_type}"
-        )
+        key = meter_key(meter.counting_point, meter.reading_type)
+        await self.async_set_unique_id(key)
         self._abort_if_unique_id_configured()
+        # Match entries created before the unique ID became independent of the account.
+        if any(
+            meter_key(entry.data[CONF_METER_ID], entry.data.get("reading_type", "Verbrauch")) == key
+            for entry in self._async_current_entries()
+        ):
+            return self.async_abort(reason="already_configured")
         return self.async_create_entry(
             title=f"IKB {meter.meter_number} ({meter.reading_type})",
             data={

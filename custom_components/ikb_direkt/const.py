@@ -23,7 +23,7 @@ TARIFF_MODEL_FIXED = "fixed"
 TARIFF_MODEL_DUAL_SUMMER_NOON = "dual_summer_noon"
 
 # Defaults
-DEFAULT_SCAN_INTERVAL = 3600  # Fetch new data every hour (grid data typically arrives with some delay)
+DEFAULT_SCAN_INTERVAL = 6 * 60 * 60  # Seconds between automatic polls while data is pending
 DEFAULT_HISTORICAL_DAYS = 35  # Rolling correction and initial import window
 
 # Portal URLs
@@ -39,3 +39,8 @@ RESOLUTION_HOUR = "ResOpt2"
 RESOLUTION_DAY = "ResOpt3"
 RESOLUTION_WEEK = "ResOpt4"
 RESOLUTION_MONTH = "ResOpt5"
+
+
+def meter_key(counting_point: str, reading_type: str) -> str:
+    """Identify a meter series independently of the portal account."""
+    return f"{counting_point.lower()}_{reading_type.lower()}"

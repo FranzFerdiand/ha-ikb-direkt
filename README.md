@@ -56,7 +56,9 @@ Die Tarifkonfiguration erfolgt komfortabel über die Integrationseinstellungen (
 
 ### Korrekturen und Kostenhistorie
 
-Bei jedem stündlichen Abruf wird der konfigurierte Zeitraum erneut abgefragt. Vollständige, abgeschlossene Stunden werden mit der gespeicherten Historie abgeglichen. Nachgelieferte oder korrigierte Stunden werden ab der ältesten gespeicherten Verbrauchsstunde übernommen. Alle nachfolgenden Summen werden angepasst. Fehlende Intervalle und unbestätigte abschließende Nullstunden überschreiben keine vorhandenen Messungen. Nach dem Erstimport erweitert `historical_days` das Abruffenster für Korrekturen innerhalb der gespeicherten Historie (maximal 365 Tage).
+Solange Daten für den Vortag fehlen, ruft die Integration das Portal alle sechs Stunden ab. Sobald der Vortag vollständig vorliegt, pausieren die automatischen Abrufe bis 00:05 Uhr Ortszeit. Ein manueller Abruf über `homeassistant.update_entity` sowie der erste Abruf nach einem Neustart oder einer Optionsänderung sind auch während der Pause möglich.
+
+Bei jedem Portalabruf wird der konfigurierte Zeitraum erneut abgefragt. Vollständige, abgeschlossene Stunden werden mit der gespeicherten Historie abgeglichen. Nachgelieferte oder korrigierte Stunden werden ab der ältesten gespeicherten Verbrauchsstunde übernommen. Alle nachfolgenden Summen werden angepasst. Fehlende Intervalle und unbestätigte abschließende Nullstunden überschreiben keine vorhandenen Messungen. Nach dem Erstimport erweitert `historical_days` das Abruffenster für Korrekturen innerhalb der gespeicherten Historie (maximal 365 Tage).
 
 Die Kosten werden aus **allen vorhandenen Verbrauchsstunden** berechnet, auch wenn das Portal diese nicht mehr liefert. Preisänderungen rechnen die Stunden mit gespeicherten Verbrauchsdaten mit dem neu eingestellten Tarif um. Frühere gespeicherte Kosten bleiben erhalten. Bei einem Tarifwechsel kann die historische Berechnung daher von der Abrechnung abweichen. Die Integration summiert die Stundenkosten vor dem Runden und speichert Kostenwerte auf vier Nachkommastellen.
 

@@ -100,6 +100,7 @@ from .const import (
     TARIFF_MODEL_FIXED,
     TARIFF_MODEL_NONE,
     TARIFF_PRICE_KEYS,
+    meter_key,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -153,15 +154,32 @@ class IKBDirektCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.client = client
         self.meter = meter
         self.config_entry = config_entry
-        self.statistic_id = f"{DOMAIN}:{meter.counting_point.lower()}_{meter.reading_type.lower()}"
+        self._last_portal_fetch_date: date | None = None
+        self._force_portal_fetch = False
+        self.statistic_id = f"{DOMAIN}:{meter_key(meter.counting_point, meter.reading_type)}"
         self.cost_statistic_id = f"{self.statistic_id}_kosten"
 
     def _option(self, key, default):
         return self.config_entry.options.get(key, self.config_entry.data.get(key, default))
 
+    async def async_request_refresh(self) -> None:
+        """Allow explicit entity updates to fetch during the automatic pause."""
+        self._force_portal_fetch = True
+        await super().async_request_refresh()
+
     async def _async_update_data(self) -> dict[str, Any]:
+        # Home Assistant also uses this interval when a refresh fails.
+        self.update_interval = timedelta(seconds=DEFAULT_SCAN_INTERVAL)
+        force_portal_fetch = self._force_portal_fetch
+        self._force_portal_fetch = False
         now = dt_util.now()
-        today = now.date()
+        local_tz = dt_util.DEFAULT_TIME_ZONE
+        local_now = now.astimezone(local_tz)
+        today = local_now.date()
+        yesterday = today - timedelta(days=1)
+        day_start = datetime.combine(yesterday, datetime.min.time(), tzinfo=local_tz)
+        day_end = datetime.combine(today, datetime.min.time(), tzinfo=local_tz)
+        expected_hours = int((day_end.timestamp() - day_start.timestamp()) / 3600)
         days = self._option(CONF_HISTORICAL_DAYS, DEFAULT_HISTORICAL_DAYS)
         existing = {}
         if HAVE_RECORDER:
@@ -177,21 +195,38 @@ class IKBDirektCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raise UpdateFailed(f"Cannot read IKB statistics: {err}") from err
 
         old_energy = existing.get(self.statistic_id, [])
-        fetch_start = today - timedelta(days=days)
-        if old_energy:
-            # After a long outage, fill the entire gap as well as the correction window.
-            last_start = max(_parse_statistic_start(s["start"]) for s in old_energy)
-            fetch_start = min(fetch_start, last_start.astimezone(dt_util.DEFAULT_TIME_ZONE).date())
-        try:
-            discovered = await self.client.get_meters()
-            matching = [m for m in discovered if m.counting_point == self.meter.counting_point
-                        and m.reading_type == self.meter.reading_type]
-            readings = await self.client.get_load_profile(
-                matching or [self.meter], fetch_start, today, RESOLUTION_15MIN)
-        except IKBAuthenticationError as err:
-            raise ConfigEntryAuthFailed(str(err)) from err
-        except Exception as err:
-            raise UpdateFailed(f"Error communicating with IKB Direkt: {err}") from err
+        existing_yesterday = sum(
+            1 for s in old_energy
+            if day_start <= _parse_statistic_start(s["start"]).astimezone(local_tz) < day_end
+        )
+        skipped_portal_fetch = (
+            not force_portal_fetch
+            and self._last_portal_fetch_date == today
+            and existing_yesterday == expected_hours
+        )
+        if skipped_portal_fetch:
+            _LOGGER.debug(
+                "Yesterday (%s) already complete for %s; skipping portal request until midnight",
+                yesterday.isoformat(),
+                self.meter.counting_point,
+            )
+            readings = []
+        else:
+            fetch_start = today - timedelta(days=days)
+            if old_energy:
+                # After a long outage, fill the entire gap as well as the correction window.
+                last_start = max(_parse_statistic_start(s["start"]) for s in old_energy)
+                fetch_start = min(fetch_start, last_start.astimezone(local_tz).date())
+            try:
+                discovered = await self.client.get_meters()
+                matching = [m for m in discovered if m.counting_point == self.meter.counting_point
+                            and m.reading_type == self.meter.reading_type]
+                readings = await self.client.get_load_profile(
+                    matching or [self.meter], fetch_start, today, RESOLUTION_15MIN)
+            except IKBAuthenticationError as err:
+                raise ConfigEntryAuthFailed(str(err)) from err
+            except Exception as err:
+                raise UpdateFailed(f"Error communicating with IKB Direkt: {err}") from err
 
         # Only complete, closed hours up to delivery evidence are eligible.
         delivered = delivered_hourly_readings(readings, now)
@@ -219,17 +254,23 @@ class IKBDirektCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 else:
                     self._write_changed(self.cost_statistic_id, "EUR", None, costs, old_costs)
 
-        yesterday = today - timedelta(days=1)
-        local_tz = dt_util.DEFAULT_TIME_ZONE
-        day_start = datetime.combine(yesterday, datetime.min.time(), tzinfo=local_tz)
-        day_end = datetime.combine(today, datetime.min.time(), tzinfo=local_tz)
         yesterday_hours = [s for s in energy
                            if day_start <= s["start"].astimezone(local_tz) < day_end]
-        expected_hours = int((day_end.timestamp() - day_start.timestamp()) / 3600)
         # A single positive reading does not prove a full day has arrived.
         yesterday_complete = len(yesterday_hours) == expected_hours
-        positive = [r for r in readings if r.kwh > 0 and r.end_datetime <= now]
-        latest = max(positive, key=lambda r: r.start_timestamp) if positive else None
+        if yesterday_complete:
+            next_run = day_end + timedelta(days=1, minutes=5)
+            self.update_interval = timedelta(
+                seconds=max(1.0, next_run.timestamp() - dt_util.now().timestamp())
+            )
+        if not skipped_portal_fetch:
+            self._last_portal_fetch_date = today
+        latest = max(
+            (r for r in readings if r.kwh > 0 and r.end_datetime <= now),
+            key=lambda r: r.start_timestamp,
+            default=None,
+        )
+        previous_data = self.data or {}
         daily = {}
         for s in energy:
             d = s["start"].astimezone(local_tz).date()
@@ -237,8 +278,12 @@ class IKBDirektCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 daily[d] = daily.get(d, 0) + s["state"]
         last_day = max(daily) if daily else None
         return {
-            "latest_reading_time": latest.end_datetime.isoformat() if latest else None,
-            "latest_reading_kwh": round(latest.kwh, 4) if latest else None,
+            "latest_reading_time": (
+                latest.end_datetime.isoformat() if latest else previous_data.get("latest_reading_time")
+            ),
+            "latest_reading_kwh": (
+                round(latest.kwh, 4) if latest else previous_data.get("latest_reading_kwh")
+            ),
             "yesterday_consumption_kwh": round(sum(s["state"] for s in yesterday_hours), 3)
                 if yesterday_complete else None,
             "yesterday_date": yesterday.isoformat(),

@@ -26,6 +26,18 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+PORTAL_HOST = urllib.parse.urlsplit(PORTAL_BASE_URL).hostname
+SSO_HOST = "sso.ikb.at"
+LOGIN_FORM_MARKERS = ("kc-form-login", "page=login", 'type="password"', "type='password'")
+INVALID_CREDENTIAL_MESSAGES = {
+    "invalid username or password",
+    "invalid username",
+    "invalid username or email",
+    "invalid password",
+    "ungültiger benutzername oder passwort",
+    "ungültiger benutzername oder falsches passwort",
+}
+
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -47,6 +59,10 @@ class IKBConnectionError(IKBDirektError):
 
 class IKBDataError(IKBDirektError):
     """Error parsing or retrieving load profile data."""
+
+
+class _PortalSessionExpired(IKBConnectionError):
+    """The portal rejected a session used for an authenticated request."""
 
 
 @dataclass
@@ -155,6 +171,7 @@ class IKBDirektClient:
     async def login(self) -> bool:
         """Authenticate via direkt.ikb.at and Keycloak SSO."""
         self._is_logged_in = False
+        self._csrf_token = None
         session = await self._get_session()
 
         try:
@@ -165,23 +182,20 @@ class IKBDirektClient:
                     raise IKBConnectionError(
                         f"Failed to load IKB portal (status {resp.status})"
                     )
+                if self._validate_auth_url(str(resp.url)) != PORTAL_HOST:
+                    raise IKBConnectionError("Unexpected redirect from IKB portal landing page")
                 html = await resp.text()
 
+            soup = BeautifulSoup(html, "html.parser")
+            self._csrf_token = self._get_csrf_token(soup)
+            if not self._csrf_token:
+                raise IKBConnectionError("CSRF token not found on IKB Direkt portal")
+
             # Check if session is already authenticated (e.g. from existing cookie jar)
-            if "page=logout" in html or "id=\"metCodes\"" in html:
+            if self._is_authenticated_portal_html(html, soup):
                 _LOGGER.info("Already logged in to IKB Direkt via existing session")
-                soup = BeautifulSoup(html, "html.parser")
-                csrf_meta = soup.find("meta", {"name": "csrf-token"})
-                if csrf_meta and csrf_meta.get("content"):
-                    self._csrf_token = csrf_meta["content"]
                 self._is_logged_in = True
                 return True
-
-            soup = BeautifulSoup(html, "html.parser")
-            csrf_meta = soup.find("meta", {"name": "csrf-token"})
-            if not csrf_meta or not csrf_meta.get("content"):
-                raise IKBDataError("CSRF token not found on IKB Direkt portal")
-            self._csrf_token = csrf_meta["content"]
 
             # 2. Trigger Keycloak login redirect via AJAX call with retry on temporary 500
             _LOGGER.debug("Requesting SSO redirect from portal")
@@ -189,15 +203,21 @@ class IKBDirektClient:
                 "X-CSRF-Token": self._csrf_token,
                 "X-Requested-With": "XMLHttpRequest",
             }
-            login_data: dict[str, Any] = {}
             for attempt in range(3):
                 async with session.post(
                     PORTAL_LOGIN_URL,
                     data={"form[send]": ""},
                     headers=ajax_headers,
+                    allow_redirects=False,
                 ) as resp:
                     if resp.status == 200:
-                        login_data = await resp.json(content_type=None)
+                        try:
+                            login_data = await resp.json(content_type=None)
+                        except ValueError as err:
+                            raise IKBConnectionError("Invalid login response from IKB portal") from err
+                        redirect_url = login_data.get("redirect") if isinstance(login_data, dict) else None
+                        if not isinstance(redirect_url, str) or not redirect_url:
+                            raise IKBConnectionError("No SSO redirect URL returned by IKB portal")
                         break
                     if resp.status == 500 and attempt < 2:
                         _LOGGER.debug(
@@ -207,20 +227,18 @@ class IKBDirektClient:
                         await asyncio.sleep(2)
                         # Re-fetch landing page for fresh CSRF/session cookie
                         async with session.get(PORTAL_BASE_URL) as fresh_resp:
-                            if fresh_resp.status == 200:
+                            if (
+                                fresh_resp.status == 200
+                                and self._validate_auth_url(str(fresh_resp.url)) == PORTAL_HOST
+                            ):
                                 fresh_soup = BeautifulSoup(await fresh_resp.text(), "html.parser")
-                                fresh_csrf = fresh_soup.find("meta", {"name": "csrf-token"})
-                                if fresh_csrf and fresh_csrf.get("content"):
-                                    self._csrf_token = fresh_csrf["content"]
+                                if fresh_csrf := self._get_csrf_token(fresh_soup):
+                                    self._csrf_token = fresh_csrf
                                     ajax_headers["X-CSRF-Token"] = self._csrf_token
                         continue
                     raise IKBConnectionError(
                         f"Login initiate failed (status {resp.status})"
                     )
-
-            redirect_url = login_data.get("redirect")
-            if not redirect_url:
-                raise IKBDataError("No SSO redirect URL returned by IKB portal")
 
             # 3. Fetch Keycloak login form
             self._validate_auth_url(redirect_url)
@@ -230,17 +248,19 @@ class IKBDirektClient:
                     raise IKBConnectionError(
                         f"Failed to load SSO page (status {resp.status})"
                     )
-                self._validate_auth_url(str(resp.url))
                 sso_page_url = str(resp.url)
+                if self._validate_auth_url(sso_page_url) != SSO_HOST:
+                    raise IKBConnectionError("Unexpected destination for IKB SSO login form")
                 sso_html = await resp.text()
 
             sso_soup = BeautifulSoup(sso_html, "html.parser")
-            form = sso_soup.find("form")
+            form = sso_soup.select_one('form:has(input[name="password"])')
             if not form or not form.get("action"):
-                raise IKBDataError("SSO login form not found")
+                raise IKBConnectionError("SSO login form not found")
 
             sso_action_url = urllib.parse.urljoin(sso_page_url, form["action"])
-            self._validate_auth_url(sso_action_url)
+            if self._validate_auth_url(sso_action_url) != SSO_HOST:
+                raise IKBConnectionError("Unexpected destination for IKB SSO credentials")
 
             post_data = {
                 field["name"]: field.get("value", "")
@@ -255,36 +275,31 @@ class IKBDirektClient:
                 final_url = str(resp.url)
                 body = await resp.text()
                 redirect = resp.headers.get("Location")
-            for _ in range(10):
+            for hop in range(10):
                 if status not in (301, 302, 303, 307, 308):
                     break
-                if not redirect or status in (307, 308):
-                    raise IKBAuthenticationError("Unexpected redirect during credential submission")
+                if not redirect or (hop == 0 and status in (307, 308)):
+                    raise IKBConnectionError("Unexpected redirect during IKB login")
                 final_url = urllib.parse.urljoin(final_url, redirect)
                 self._validate_auth_url(final_url)
                 async with session.get(final_url, allow_redirects=False) as resp:
                     status = resp.status
                     body = await resp.text()
                     redirect = resp.headers.get("Location")
+            final_host = self._validate_auth_url(final_url)
+            final_soup = BeautifulSoup(body, "html.parser")
+            if final_host == SSO_HOST and status in (200, 400, 401):
+                for feedback in final_soup.select(".kc-feedback-text, #input-error, .alert"):
+                    error = " ".join(feedback.get_text(" ", strip=True).split())
+                    if error.casefold().rstrip(".!") in INVALID_CREDENTIAL_MESSAGES:
+                        raise IKBAuthenticationError(f"IKB login failed: {error}")
+                raise IKBConnectionError("IKB SSO returned an unexpected page during login")
             if status != 200:
                 raise IKBConnectionError(f"Login completion failed (status {status})")
-
-            # Check if login was successful
-            if urllib.parse.urlsplit(final_url).hostname != "direkt.ikb.at" or not (
-                "page=logout" in body or 'id="metCodes"' in body
-            ):
-                # Still on SSO page -> login failure
-                err_soup = BeautifulSoup(body, "html.parser")
-                err_msg = "Invalid username or password"
-                feedback = err_soup.find("span", class_="kc-feedback-text") or err_soup.find("div", class_="alert")
-                if feedback:
-                    err_msg = feedback.text.strip()
-                raise IKBAuthenticationError(f"IKB login failed: {err_msg}")
-
-            final_soup = BeautifulSoup(body, "html.parser")
-            csrf = final_soup.find("meta", {"name": "csrf-token"})
-            if csrf and csrf.get("content"):
-                self._csrf_token = csrf["content"]
+            if final_host != PORTAL_HOST or not self._is_authenticated_portal_html(body, final_soup):
+                raise IKBConnectionError("IKB portal returned an unexpected page after login")
+            if csrf := self._get_csrf_token(final_soup):
+                self._csrf_token = csrf
             _LOGGER.info("IKB Direkt login successful")
             self._is_logged_in = True
             return True
@@ -293,11 +308,40 @@ class IKBDirektClient:
             raise IKBConnectionError(f"Network error during IKB login: {err}") from err
 
     @staticmethod
-    def _validate_auth_url(url: str) -> None:
-        parsed = urllib.parse.urlsplit(url)
-        if (parsed.scheme != "https" or parsed.hostname not in {"sso.ikb.at", "direkt.ikb.at"}
-                or parsed.username or parsed.password or parsed.port not in (None, 443)):
-            raise IKBAuthenticationError("Untrusted authentication destination")
+    def _get_csrf_token(soup: BeautifulSoup) -> str | None:
+        meta = soup.find("meta", attrs={"name": "csrf-token"})
+        token = meta.get("content") if meta else None
+        if isinstance(token, str):
+            return token.strip() or None
+        return None
+
+    @staticmethod
+    def _is_authenticated_portal_html(body: str, soup: BeautifulSoup) -> bool:
+        """Recognize the portal's logout action or authenticated meter selector."""
+        return (
+            soup.select_one(
+                'a[href*="ajaxService=Logout"], a[href*="page=logout"], select#metCodes'
+            ) is not None
+            or ("ajaxService=Logout" in body and "page=loadprofile" in body)
+        )
+
+    @staticmethod
+    def _validate_auth_url(url: str) -> str:
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            host = parsed.hostname
+            if (
+                parsed.scheme == "https"
+                and host
+                and host in (SSO_HOST, PORTAL_HOST)
+                and parsed.username is None
+                and parsed.password is None
+                and parsed.port in (None, 443)
+            ):
+                return host
+        except ValueError as err:
+            raise IKBConnectionError("Invalid authentication destination") from err
+        raise IKBConnectionError("Untrusted authentication destination")
 
     async def _request_json(self, url: str, *, visit_profile: bool = False) -> Any:
         """Retry an expired portal session once, without hiding malformed responses."""
@@ -308,35 +352,34 @@ class IKBDirektClient:
             try:
                 if visit_profile:
                     async with session.get(PORTAL_LOADPROFILE_PAGE_URL) as resp:
-                        if resp.status in (401, 403):
-                            raise IKBAuthenticationError("Portal session expired")
+                        profile_host = urllib.parse.urlsplit(str(resp.url)).hostname
+                        if resp.status in (401, 403) or profile_host == SSO_HOST:
+                            raise _PortalSessionExpired("Portal session expired")
                         if resp.status != 200:
                             raise IKBConnectionError(f"Loadprofile page failed (status {resp.status})")
                 headers = {"X-Requested-With": "XMLHttpRequest", "X-CSRF-Token": self._csrf_token or ""}
                 async with session.get(url, headers=headers) as resp:
                     if resp.status in (401, 403):
-                        raise IKBAuthenticationError("Portal session expired")
+                        raise _PortalSessionExpired("Portal session expired")
                     if resp.status != 200:
                         raise IKBConnectionError(f"Portal request failed (status {resp.status})")
                     try:
                         data = await resp.json(content_type=None)
                     except (ValueError, aiohttp.ContentTypeError) as err:
                         body = await resp.text()
-                        if "kc-form-login" in body or "page=login" in body or 'type="password"' in body:
-                            raise IKBAuthenticationError("Portal returned login page") from err
+                        if any(marker in body for marker in LOGIN_FORM_MARKERS):
+                            raise _PortalSessionExpired("Portal returned login page") from err
                         raise IKBDataError("Invalid JSON from IKB portal") from err
                 content = data.get("content", "") if isinstance(data, dict) else ""
-                if isinstance(content, str) and any(marker in content for marker in (
-                    "kc-form-login", "page=login", 'type="password"', "type='password'"
-                )):
-                    raise IKBAuthenticationError("Portal returned login form")
+                if isinstance(content, str) and any(marker in content for marker in LOGIN_FORM_MARKERS):
+                    raise _PortalSessionExpired("Portal returned login form")
                 if isinstance(data, dict) and (
                     data.get("redirect") or data.get("status") in (401, 403)
                     or data.get("error") in ("unauthorized", "Unauthenticated", "invalid_csrf", "session_expired")
                 ):
-                    raise IKBAuthenticationError("Portal session expired")
+                    raise _PortalSessionExpired("Portal session expired")
                 return data
-            except IKBAuthenticationError:
+            except _PortalSessionExpired:
                 self._is_logged_in = False
                 self._csrf_token = None
                 session.cookie_jar.clear()
@@ -344,7 +387,7 @@ class IKBDirektClient:
                     raise
             except (aiohttp.ClientError, asyncio.TimeoutError) as err:
                 raise IKBConnectionError(f"Network error contacting IKB: {err}") from err
-        raise IKBAuthenticationError("Portal session expired")
+        raise IKBConnectionError("Portal session expired")
 
     async def get_meters(self) -> list[MeterPoint]:
         """Discover available meters and counting points."""
