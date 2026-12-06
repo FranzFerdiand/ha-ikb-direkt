@@ -133,7 +133,10 @@ async def test_reauth_checks_meter_and_updates_existing_entry():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["base_price_year", "energy_price", "offpeak_price"])
+@pytest.mark.parametrize(
+    "field",
+    ["base_price_year", "energy_price", "offpeak_price", "grid_base_price_year", "grid_energy_price"],
+)
 @pytest.mark.parametrize("bad_value", ["nan", "inf", "-inf"])
 async def test_options_flow_rejects_non_finite_tariff_inputs(field, bad_value):
     entry = SimpleNamespace(entry_id="entry", data={}, options={})

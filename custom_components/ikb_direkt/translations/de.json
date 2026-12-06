@@ -46,6 +46,8 @@
           "base_price_year": "Grundpreis (EUR / Jahr)",
           "energy_price": "Arbeitspreis (EUR / kWh)",
           "offpeak_price": "Sommer-Mittagspreis / Nebentarif (EUR / kWh)",
+          "grid_base_price_year": "Netz- & Messentgelt Grundpreis (EUR / Jahr)",
+          "grid_energy_price": "Netznutzung & Abgaben (EUR / kWh)",
           "offpeak_start_hour": "Nebentarif ab Stunde (Wien)",
           "offpeak_end_hour": "Nebentarif bis Stunde (Wien)"
         }

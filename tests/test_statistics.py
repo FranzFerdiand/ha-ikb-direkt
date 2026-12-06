@@ -131,3 +131,28 @@ def test_non_finite_tariff_prices_rejected(bad):
     with pytest.raises(ValueError, match="finite"):
         calculate_hourly_costs([Reading(int(START.timestamp()), int(START.timestamp()) + 3600, 1)],
                                "fixed", 0.0, bad, 0.0, confirmed=True)
+    with pytest.raises(ValueError, match="finite"):
+        calculate_hourly_costs([Reading(int(START.timestamp()), int(START.timestamp()) + 3600, 1)],
+                               "fixed", 0.0, 0.1, 0.0, grid_energy_price=bad, confirmed=True)
+
+
+def test_grid_fees_added_to_hourly_and_annual_costs():
+    summer_noon = int(datetime(2026, 6, 15, 12, 0, tzinfo=ZoneInfo("Europe/Vienna")).timestamp())
+    winter_hour = int(datetime(2026, 11, 15, 12, 0, tzinfo=ZoneInfo("Europe/Vienna")).timestamp())
+    readings = [
+        Reading(summer_noon, summer_noon + 3600, 2.0),
+        Reading(winter_hour, winter_hour + 3600, 3.0),
+    ]
+    rows = calculate_hourly_costs(
+        readings,
+        "dual_summer_noon",
+        base_price_year=26.40,
+        energy_price=0.11995,
+        offpeak_price=0.05998,
+        grid_base_price_year=87.60,
+        grid_energy_price=0.10,
+        confirmed=True,
+    )
+    base_per_hour = (26.40 + 87.60) / 8760
+    assert rows[0]["state"] == pytest.approx(round(2.0 * (0.05998 + 0.10) + base_per_hour, 4))
+    assert rows[1]["state"] == pytest.approx(round(3.0 * (0.11995 + 0.10) + base_per_hour, 4))

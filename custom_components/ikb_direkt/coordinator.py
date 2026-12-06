@@ -90,7 +90,12 @@ except ImportError:
 
 from .api import IKBAuthenticationError, IKBDirektClient, MeterPoint, Reading
 from .const import (
+    CONF_BASE_PRICE_YEAR,
+    CONF_ENERGY_PRICE,
+    CONF_GRID_BASE_PRICE_YEAR,
+    CONF_GRID_ENERGY_PRICE,
     CONF_HISTORICAL_DAYS,
+    CONF_OFFPEAK_PRICE,
     CONF_TARIFF_MODEL,
     DEFAULT_HISTORICAL_DAYS,
     DEFAULT_SCAN_INTERVAL,
@@ -99,7 +104,6 @@ from .const import (
     TARIFF_MODEL_DUAL_SUMMER_NOON,
     TARIFF_MODEL_FIXED,
     TARIFF_MODEL_NONE,
-    TARIFF_PRICE_KEYS,
     meter_key,
 )
 
@@ -243,10 +247,16 @@ class IKBDirektCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 old_costs = existing.get(self.cost_statistic_id, [])
                 try:
                     costs = calculate_hourly_costs(
-                        hourly, model, *(self._option(key, 0) for key in TARIFF_PRICE_KEYS),
+                        hourly,
+                        model,
+                        self._option(CONF_BASE_PRICE_YEAR, 0),
+                        self._option(CONF_ENERGY_PRICE, 0),
+                        self._option(CONF_OFFPEAK_PRICE, 0),
                         last_cost_sum=_cost_baseline(old_costs, energy[0]["start"]),
                         offpeak_start_hour=self._option("offpeak_start_hour", 10),
                         offpeak_end_hour=self._option("offpeak_end_hour", 16),
+                        grid_base_price_year=self._option(CONF_GRID_BASE_PRICE_YEAR, 0),
+                        grid_energy_price=self._option(CONF_GRID_ENERGY_PRICE, 0),
                         confirmed=True,
                     )
                 except ValueError as err:
@@ -415,18 +425,21 @@ def aggregate_readings_to_hourly_statistics(readings, last_stat_sum=0.0, last_st
 
 def calculate_hourly_costs(readings, tariff_model, base_price_year, energy_price,
                            offpeak_price, last_cost_sum=0.0, last_cost_start=None,
-                           *, offpeak_start_hour=10, offpeak_end_hour=16, confirmed=False):
+                           *, offpeak_start_hour=10, offpeak_end_hour=16,
+                           grid_base_price_year=0.0, grid_energy_price=0.0, confirmed=False):
     """Calculate costs in Austrian civil time, including zero-energy confirmed hours."""
     if tariff_model == TARIFF_MODEL_NONE:
         return []
-    base_price_year, energy_price, offpeak_price = map(
-        parse_tariff_price, (base_price_year, energy_price, offpeak_price)
+    base_price_year, energy_price, offpeak_price, grid_base_price_year, grid_energy_price = map(
+        parse_tariff_price,
+        (base_price_year, energy_price, offpeak_price, grid_base_price_year, grid_energy_price),
     )
     if confirmed:
         hours = {r.start_datetime: r.kwh for r in readings}
     else:
         hours = delivered_hourly_readings(readings)
     costs = {}
+    total_base_year = base_price_year + grid_base_price_year
     for hour, kwh in hours.items():
         if last_cost_start is not None and hour <= last_cost_start:
             continue
@@ -436,7 +449,7 @@ def calculate_hourly_costs(readings, tariff_model, base_price_year, energy_price
             if offpeak_start_hour <= local.hour < offpeak_end_hour:
                 price = offpeak_price
         hours_in_year = (366 if calendar.isleap(local.year) else 365) * 24
-        costs[hour] = kwh * price + base_price_year / hours_in_year
+        costs[hour] = kwh * (price + grid_energy_price) + total_base_year / hours_in_year
     statistics = _cumulative_statistics(costs, last_cost_sum, precision=4)
     if statistics and not math.isfinite(statistics[-1]["sum"]):
         raise ValueError("Hourly costs exceed the supported numeric range")

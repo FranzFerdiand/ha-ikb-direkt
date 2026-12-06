@@ -52,6 +52,8 @@ Die Tarifkonfiguration erfolgt komfortabel über die Integrationseinstellungen (
 * **Arbeitspreis (`energy_price`):** Standardpreis in €/kWh (z. B. `0.1387` für 13,87 ct/kWh).
 * **Nebentarif / Sommer-Mittagspreis (`offpeak_price`):** Vergünstigter Preis in €/kWh (z. B. `0.06935` für 6,935 ct/kWh).
 * **Grundgebühr pro Jahr (`base_price_year`):** Feste Grundgebühr in €/Jahr (z. B. `26.40` für 26,40 €/Jahr; wird stundengenau umgelegt).
+* **Netz- & Messentgelt Grundpreis (`grid_base_price_year`):** Optionaler jährlicher Fixkostenanteil für Netz & Zähler in €/Jahr (Standard `0.0`).
+* **Netznutzung & Abgaben (`grid_energy_price`):** Optionaler verbrauchsabhängiger Aufschlag für Netznutzung, Netzverlust & Abgaben in €/kWh (Standard `0.0`).
 * **Historischer Erfassungszeitraum (`historical_days`):** Zeitraum in Tagen für Erstimport und wiederkehrende Korrekturen (Standard 35, maximal 365).
 
 ### Korrekturen und Kostenhistorie

@@ -42,6 +42,12 @@
         "title": "IKB Direkt Settings",
         "data": {
           "historical_days": "Initial history import (days)",
+          "tariff_model": "Tariff Model (none, fixed, dual_summer_noon)",
+          "base_price_year": "Base price (EUR / year)",
+          "energy_price": "Working price (EUR / kWh)",
+          "offpeak_price": "Summer noon / off-peak price (EUR / kWh)",
+          "grid_base_price_year": "Grid & meter base fee (EUR / year)",
+          "grid_energy_price": "Grid fees & levies (EUR / kWh)",
           "offpeak_start_hour": "Off-peak start hour (Vienna)",
           "offpeak_end_hour": "Off-peak end hour (Vienna)"
         }

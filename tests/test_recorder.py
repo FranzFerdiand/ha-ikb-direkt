@@ -298,3 +298,27 @@ async def test_manual_refresh_and_reload_fetch_corrections_with_complete_yesterd
         assert client.get_load_profile.await_args.args[1] == now.date() - timedelta(days=100)
         assert reloaded.data["latest_reading_kwh"] == 0.5
         assert reloaded.data["latest_reading_time"] == coordinator.data["latest_reading_time"]
+
+
+async def test_real_recorder_includes_grid_fees_in_cost_statistics(recorder_hass):
+    hass = recorder_hass
+    meter = MeterPoint("AT1", "M1", "Verbrauch", "", "", "{}", "Test")
+    client = SimpleNamespace(get_meters=AsyncMock(return_value=[meter]), get_load_profile=AsyncMock())
+    entry = SimpleNamespace(
+        data={},
+        options={
+            "tariff_model": "fixed",
+            "base_price_year": 0.0,
+            "energy_price": 0.12,
+            "grid_base_price_year": 87.60,
+            "grid_energy_price": 0.10,
+        },
+        async_on_unload=lambda *_: None,
+    )
+    coordinator = IKBDirektCoordinator(hass, client, meter, entry)
+    hour = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
+    client.get_load_profile.return_value = intervals(hour)  # 1.0 kWh
+    await coordinator._async_update_data()
+    rows = await read_rows(hass, [coordinator.cost_statistic_id])
+    # 1.0 * (0.12 + 0.10) + 87.60 / 8760 = 0.22 + 0.01 = 0.23 EUR
+    assert rows[coordinator.cost_statistic_id][-1]["sum"] == pytest.approx(0.23)
